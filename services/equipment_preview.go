@@ -381,10 +381,28 @@ func parseEquipmentAttribute(occurrence annotationrules.PreviewFieldValue, text 
 		return EquipmentPreviewAttribute{}, false
 	}
 	value := signedNumber(number)
-	if format == "percent" {
+	negative := number < 0
+	switch format {
+	case "percent":
 		value += "%"
+	case "per-mille-percent":
+		// DNF stores speed and evasion attributes as 10x percentage points
+		// (e.g. 30 means +3%).
+		value = signedNumber(number/10) + "%"
+	case "percent-flip":
+		// [stuck] stores miss rate in PVF: negative values grant positive hit
+		// rate (-3 means +3%), while positive values reduce hit rate (1 means -1%).
+		flipped := -number
+		value = signedNumber(flipped) + "%"
+		negative = flipped < 0
+	case "rate-percent":
+		// [room list move speed rate] is a normalized rate (0.3 means +30%).
+		value = signedNumber(number*100) + "%"
+	case "weight-delta":
+		// [inventory limit] is stored in grams (3000 means +3kg).
+		value = signedNumber(number/1000) + "kg"
 	}
-	return EquipmentPreviewAttribute{Label: label, Value: value, Negative: number < 0}, true
+	return EquipmentPreviewAttribute{Label: label, Value: value, Negative: negative}, true
 }
 
 func formatMinimumLevel(occurrence annotationrules.PreviewFieldValue, text string, issues *[]PreviewIssue) string {

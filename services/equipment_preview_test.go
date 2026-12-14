@@ -93,7 +93,12 @@ func TestPreviewServiceParseEQUSampleShape(t *testing.T) {
 	if len(result.FourDimensions) != 2 || result.FourDimensions[0].Value != "+65" || result.FourDimensions[1].Value != "+97" {
 		t.Fatalf("four dimensions = %#v", result.FourDimensions)
 	}
-	if len(result.OtherAttributes) != 4 || result.OtherAttributes[0].Value != "+794" || result.OtherAttributes[1].Value != "+80%" {
+	if len(result.OtherAttributes) != 4 ||
+		result.OtherAttributes[0].Value != "+794" ||
+		result.OtherAttributes[1].Value != "+8%" ||
+		result.OtherAttributes[2].Value != "+4%" ||
+		result.OtherAttributes[3].Value != "-1%" ||
+		!result.OtherAttributes[3].Negative {
 		t.Fatalf("other attributes = %#v", result.OtherAttributes)
 	}
 	if len(result.SkillLevelups) != 2 || result.SkillLevelups[0].Job != "鬼剑士" || result.SkillLevelups[0].Skill != "38" || result.SkillLevelups[0].Level != 2 {
@@ -150,9 +155,75 @@ func TestPreviewServiceParseEQUNegativeAttribute(t *testing.T) {
 	if len(result.OtherAttributes) != 0 {
 		t.Fatalf("unconfigured fields should be omitted: %#v", result.OtherAttributes)
 	}
-	result, err = NewPreviewService().ParseEQU(-1, "[name]\n`负收益`\n[stuck]\n-5")
+	result, err = NewPreviewService().ParseEQU(-1, "[name]\n`负收益`\n[stuck]\n5")
 	if err != nil || len(result.OtherAttributes) != 1 || !result.OtherAttributes[0].Negative || result.OtherAttributes[0].Value != "-5%" {
-		t.Fatalf("negative attribute = %#v, err=%v", result.OtherAttributes, err)
+		t.Fatalf("negative hit rate = %#v, err=%v", result.OtherAttributes, err)
+	}
+	result, err = NewPreviewService().ParseEQU(-1, "[name]\n`正收益`\n[stuck]\n-5")
+	if err != nil || len(result.OtherAttributes) != 1 || result.OtherAttributes[0].Negative || result.OtherAttributes[0].Value != "+5%" {
+		t.Fatalf("positive hit rate = %#v, err=%v", result.OtherAttributes, err)
+	}
+}
+
+func TestPreviewServiceParseEQUExtendedAttributeFormats(t *testing.T) {
+	text := `[name]
+	` + "`扩展属性测试`" + `
+[attack speed]
+	30
+[physical critical hit]
+	10
+[stuck]
+	-3
+[all elemental attack]
+	18
+[fire attack]
+	12
+[water attack]
+	10
+[light attack]
+	8
+[dark attack]
+	6
+[move speed]
+	-20
+[stuck resistance]
+	15
+[hp max]
+	250
+[mp max]
+	150
+[inventory limit]
+	300000
+[room list move speed rate]
+	0.3
+`
+	result, err := NewPreviewService().ParseEQU(-1, text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []EquipmentPreviewAttribute{
+		{Label: "攻击速度", Value: "+3%", Negative: false},
+		{Label: "物理暴击", Value: "+10%", Negative: false},
+		{Label: "命中率", Value: "+3%", Negative: false},
+		{Label: "所有属性强化", Value: "+18", Negative: false},
+		{Label: "火属性强化", Value: "+12", Negative: false},
+		{Label: "冰属性强化", Value: "+10", Negative: false},
+		{Label: "光属性强化", Value: "+8", Negative: false},
+		{Label: "暗属性强化", Value: "+6", Negative: false},
+		{Label: "移动速度", Value: "-2%", Negative: true},
+		{Label: "回避率", Value: "+1.5%", Negative: false},
+		{Label: "最大生命值", Value: "+250", Negative: false},
+		{Label: "最大魔法值", Value: "+150", Negative: false},
+		{Label: "负重上限", Value: "+300kg", Negative: false},
+		{Label: "城镇移动速度", Value: "+30%", Negative: false},
+	}
+	if len(result.OtherAttributes) != len(want) {
+		t.Fatalf("other attributes count = %d, want %d: %#v", len(result.OtherAttributes), len(want), result.OtherAttributes)
+	}
+	for i := range want {
+		if result.OtherAttributes[i] != want[i] {
+			t.Fatalf("other[%d] = %#v, want %#v", i, result.OtherAttributes[i], want[i])
+		}
 	}
 }
 
