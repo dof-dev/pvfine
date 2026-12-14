@@ -792,6 +792,7 @@ export interface ListRegistrationTarget {
     "entryPath": string;
     "suggestedId": string;
     "hasIndexHash": boolean;
+    "unavailableReason"?: string;
 }
 
 export interface MCPStatus {

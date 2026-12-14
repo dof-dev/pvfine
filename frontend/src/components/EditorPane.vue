@@ -262,6 +262,12 @@ const fileRegistrationOptions = computed(() =>
     value: target.listPath,
   })),
 );
+const selectedFileRegistrationTarget = computed(
+  () => fileRegistration.targets.find((target) => target.listPath === fileRegistration.listPath) ?? null,
+);
+const fileRegistrationUnavailableReason = computed(
+  () => selectedFileRegistrationTarget.value?.unavailableReason?.trim() ?? "",
+);
 const activeHasID = computed(() =>
   (activeTab.value?.tags ?? []).some((tag) => tag.id.trim() !== ""),
 );
@@ -503,6 +509,10 @@ function onFileRegistrationListChange(listPath: string): void {
 }
 
 async function confirmFileRegistration(): Promise<void> {
+  if (fileRegistrationUnavailableReason.value) {
+    message.error(fileRegistrationUnavailableReason.value);
+    return;
+  }
   const id = fileRegistration.id.trim();
   if (!fileRegistration.listPath) {
     message.warning("请选择 lst");
@@ -1040,12 +1050,20 @@ function onDrop(event: DragEvent): void {
         />
         <NInput
           :value="fileRegistration.id"
+          :disabled="!!fileRegistrationUnavailableReason"
           placeholder="输入数字 id"
           @update:value="fileRegistration.id = $event"
         >
           <template #prefix>id</template>
         </NInput>
-        <div class="placeholder-edit-hint">
+        <div
+          v-if="fileRegistrationUnavailableReason"
+          class="placeholder-edit-hint"
+          style="color: var(--pvf-status-error, #e88080)"
+        >
+          {{ fileRegistrationUnavailableReason }}
+        </div>
+        <div v-else class="placeholder-edit-hint">
           默认 id：{{ fileRegistration.generatedID }}；可以直接修改。{{ archive.info?.contentRules.requiresIndexHash ? "此归档会同步写入 indexhash。" : "当前归档只写入 lst。" }}
         </div>
       </div>
@@ -1057,6 +1075,7 @@ function onDrop(event: DragEvent): void {
           <NButton
             size="small"
             type="primary"
+            :disabled="!!fileRegistrationUnavailableReason"
             :loading="fileRegistration.loading"
             @click="confirmFileRegistration"
           >

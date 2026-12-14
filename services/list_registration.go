@@ -13,11 +13,12 @@ import (
 
 // ListRegistrationTarget describes a list that can register one archive file.
 type ListRegistrationTarget struct {
-	ListPath     string `json:"listPath"`
-	Category     string `json:"category"`
-	EntryPath    string `json:"entryPath"`
-	SuggestedID  string `json:"suggestedId"`
-	HasIndexHash bool   `json:"hasIndexHash"`
+	ListPath          string `json:"listPath"`
+	Category          string `json:"category"`
+	EntryPath         string `json:"entryPath"`
+	SuggestedID       string `json:"suggestedId"`
+	HasIndexHash      bool   `json:"hasIndexHash"`
+	UnavailableReason string `json:"unavailableReason,omitempty"`
 }
 
 // FileRegistrationOptions contains the list choices for the current file.
@@ -95,16 +96,31 @@ func (s *ArchiveService) ListRegistrationOptions(fileIndex int32) (*FileRegistra
 		if err != nil {
 			continue
 		}
+		unavailableReason := ""
+		if isAICListRegistration(listPath, filePath) {
+			if text, ok := registrationFileTextLocked(s.c, a, fileIndex); ok {
+				if jobNo, ok := aicJobNoFromText(text); ok {
+					lo, hi := aicJobRangeBounds(jobNo)
+					if rangeID, ok := aicJobRangeID(pairs, jobNo, a.ContentRules().RequiresIndexHash); ok {
+						suggestedID = rangeID
+					} else {
+						suggestedID = ""
+						unavailableReason = fmt.Sprintf("无可用编号：职业 %d 编号范围 [%d-%d] 已全部占用，无法注册到 %s", jobNo, lo, hi, listPath)
+					}
+				}
+			}
+		}
 		hasIndexHash := false
 		if companion, ok := pvf.IndexHashCompanionPath(listPath); ok {
 			_, hasIndexHash = a.Find(companion)
 		}
 		result.Targets = append(result.Targets, &ListRegistrationTarget{
-			ListPath:     listPath,
-			Category:     spec.category,
-			EntryPath:    listEntryPath(listPath, filePath),
-			SuggestedID:  suggestedID,
-			HasIndexHash: hasIndexHash,
+			ListPath:          listPath,
+			Category:          spec.category,
+			EntryPath:         listEntryPath(listPath, filePath),
+			SuggestedID:       suggestedID,
+			HasIndexHash:      hasIndexHash,
+			UnavailableReason: unavailableReason,
 		})
 	}
 	if len(result.Targets) == 0 {
@@ -170,6 +186,23 @@ func (s *ArchiveService) RegisterFileToList(fileIndex int32, listPath, id string
 		if found && targetIndex == fileIndex {
 			s.c.mu.Unlock()
 			return nil, fmt.Errorf("当前文件已经注册到 %s", actualListPath)
+		}
+	}
+
+	if isAICListRegistration(actualListPath, a.Path(fileIndex)) {
+		if text, ok := registrationFileTextLocked(s.c, a, fileIndex); ok {
+			if jobNo, ok := aicJobNoFromText(text); ok {
+				lo, hi := aicJobRangeBounds(jobNo)
+				if _, ok := aicJobRangeID(pairs, jobNo, a.ContentRules().RequiresIndexHash); !ok {
+					s.c.mu.Unlock()
+					return nil, fmt.Errorf("无可用编号：职业 %d 编号范围 [%d-%d] 已全部占用，无法注册到 %s", jobNo, lo, hi, actualListPath)
+				}
+				parsed, parseErr := strconv.ParseInt(id, 10, 64)
+				if parseErr != nil || parsed < lo || parsed > hi {
+					s.c.mu.Unlock()
+					return nil, fmt.Errorf("id %s 不在职业 %d 编号范围 [%d-%d] 内，无法注册到 %s", id, jobNo, lo, hi, actualListPath)
+				}
+			}
 		}
 	}
 
@@ -458,6 +491,88 @@ func nextListID(pairs []pvf.ListPair, requiresIndexHash bool) (string, error) {
 		}
 		next++
 	}
+}
+
+// aicJobIDRangeSize is the id range width owned by each APC job.
+// Job n owns ids [1+5000*n, 5000+5000*n] (job 0 = 鬼剑士 = 1..5000).
+const aicJobIDRangeSize = 5000
+
+// isAICListRegistration reports whether the target list is aicharacter.lst
+// and the file being registered is an .aic script.
+func isAICListRegistration(listPath, filePath string) bool {
+	return strings.EqualFold(path.Base(listPath), "aicharacter.lst") &&
+		strings.EqualFold(path.Ext(filePath), ".aic")
+}
+
+func registrationFileTextLocked(c *core, a *pvf.Archive, fileIndex int32) (string, bool) {
+	if c.editorText != nil {
+		if text, ok := c.editorText[fileIndex]; ok {
+			return text, true
+		}
+	}
+	text, err := a.Text(fileIndex)
+	if err != nil {
+		return "", false
+	}
+	return text, true
+}
+
+// aicJobNoFromText extracts the job number (token index 1) from the
+// [minimum info] section of an .aic script using the PVF script lexer so
+// display names containing spaces stay a single token.
+func aicJobNoFromText(text string) (int, bool) {
+	view := pvf.ParseScriptView(text)
+	for _, el := range view.Elements {
+		if el.Kind != pvf.ScriptElementToken || el.TokenType != 0 {
+			continue
+		}
+		if !strings.EqualFold(el.Section, "minimum info") || el.Index != 1 {
+			continue
+		}
+		job, err := strconv.Atoi(strings.TrimSpace(el.Value))
+		if err != nil || job < 0 {
+			return 0, false
+		}
+		return job, true
+	}
+	return 0, false
+}
+
+func aicJobRangeBounds(jobNo int) (int64, int64) {
+	lo := int64(1) + int64(aicJobIDRangeSize)*int64(jobNo)
+	hi := lo + aicJobIDRangeSize - 1
+	return lo, hi
+}
+
+// aicJobRangeID returns the smallest unused id inside the job range
+// [1+5000*n, 5000+5000*n]. ok=false means no valid id is available.
+func aicJobRangeID(pairs []pvf.ListPair, jobNo int, requiresIndexHash bool) (string, bool) {
+	if jobNo < 0 {
+		return "", false
+	}
+	lo, hi := aicJobRangeBounds(jobNo)
+	if requiresIndexHash {
+		maxUint32 := int64(^uint32(0))
+		if lo > maxUint32 {
+			return "", false
+		}
+		if hi > maxUint32 {
+			hi = maxUint32
+		}
+	}
+	used := make(map[int64]struct{}, len(pairs))
+	for _, pair := range pairs {
+		id := strings.TrimSpace(pair.ID)
+		if parsed, err := strconv.ParseInt(id, 10, 64); err == nil {
+			used[parsed] = struct{}{}
+		}
+	}
+	for candidate := lo; candidate <= hi; candidate++ {
+		if _, exists := used[candidate]; !exists {
+			return strconv.FormatInt(candidate, 10), true
+		}
+	}
+	return "", false
 }
 
 func listTargetScore(listPath, filePath string) int {

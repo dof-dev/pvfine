@@ -130,6 +130,7 @@ func (c *core) searchableListSpecs() []searchableListSpec {
 func (c *core) searchableListSpecsLocked() []searchableListSpec {
 	specs := make([]searchableListSpec, 0, 16)
 	seen := make(map[string]struct{})
+	coveredPaths := make(map[string]struct{})
 	appendSpec := func(spec searchableListSpec) {
 		key := strings.ToLower(spec.category + "\x00" + spec.listPath)
 		if spec.listPath == "" {
@@ -140,6 +141,14 @@ func (c *core) searchableListSpecsLocked() []searchableListSpec {
 		}
 		seen[key] = struct{}{}
 		specs = append(specs, spec)
+		normalized := strings.ToLower(strings.Trim(strings.ReplaceAll(spec.listPath, "\\", "/"), "/"))
+		coveredPaths[normalized] = struct{}{}
+		if c.archive != nil {
+			if idx, ok := c.archive.FindList(spec.listPath); ok {
+				actual := strings.ToLower(strings.Trim(strings.ReplaceAll(c.archive.Path(idx), "\\", "/"), "/"))
+				coveredPaths[actual] = struct{}{}
+			}
+		}
 	}
 	engine := c.annotationEngine
 	if engine != nil {
@@ -161,12 +170,75 @@ func (c *core) searchableListSpecsLocked() []searchableListSpec {
 			}
 		}
 	}
+	if c.archive != nil {
+		for _, spec := range discoverTopLevelListSpecs(c.archive, coveredPaths) {
+			appendSpec(spec)
+		}
+	}
 	sort.SliceStable(specs, func(i, j int) bool {
 		if specs[i].category != specs[j].category {
 			return specs[i].category < specs[j].category
 		}
 		return specs[i].listPath < specs[j].listPath
 	})
+	return specs
+}
+
+// discoverTopLevelListSpecs finds archive lists matching `<top>/<top>.lst` or
+// `list/<top>.lst` (when a top-level `<top>/` directory exists) that are not
+// already covered by a configured relation in lists.json.
+func discoverTopLevelListSpecs(a *pvf.Archive, coveredPaths map[string]struct{}) []searchableListSpec {
+	type listCandidate struct {
+		path  string
+		lower string
+		dir   string
+		stem  string
+	}
+	topDirs := make(map[string]struct{})
+	candidates := make([]listCandidate, 0, 8)
+	for i := int32(0); i < a.FileCount(); i++ {
+		p := strings.Trim(strings.ReplaceAll(a.Path(i), "\\", "/"), "/")
+		if p == "" {
+			continue
+		}
+		lower := strings.ToLower(p)
+		if slash := strings.IndexByte(lower, '/'); slash > 0 {
+			topDirs[lower[:slash]] = struct{}{}
+		}
+		if !strings.HasSuffix(lower, ".lst") {
+			continue
+		}
+		dir := path.Dir(lower)
+		stem := strings.TrimSuffix(path.Base(lower), ".lst")
+		if stem == "" {
+			continue
+		}
+		if dir != stem && dir != "list" {
+			continue
+		}
+		candidates = append(candidates, listCandidate{
+			path:  p,
+			lower: lower,
+			dir:   dir,
+			stem:  stem,
+		})
+	}
+	specs := make([]searchableListSpec, 0, len(candidates))
+	for _, c := range candidates {
+		if c.dir == "list" {
+			if _, ok := topDirs[c.stem]; !ok {
+				continue
+			}
+		}
+		if _, covered := coveredPaths[c.lower]; covered {
+			continue
+		}
+		coveredPaths[c.lower] = struct{}{}
+		specs = append(specs, searchableListSpec{
+			listPath: c.path,
+			category: "relation:" + c.stem,
+		})
+	}
 	return specs
 }
 
