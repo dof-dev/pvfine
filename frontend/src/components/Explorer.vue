@@ -51,6 +51,7 @@ const exporting = ref(false);
 const copying = ref(false);
 const batching = ref(false);
 const creating = ref(false);
+const duplicating = ref(false);
 const deleting = ref(false);
 const newFileVisible = ref(false);
 const newFileParent = ref("");
@@ -76,6 +77,7 @@ const newFileTypeOptions = [
 const copyBusy = computed(
   () =>
     creating.value ||
+    duplicating.value ||
     deleting.value ||
     adding.value ||
     exporting.value ||
@@ -95,6 +97,7 @@ const contextMenuOptions = computed(() => [
     key: "new-file",
     disabled:
       creating.value ||
+      duplicating.value ||
       deleting.value ||
       adding.value ||
       exporting.value ||
@@ -108,6 +111,7 @@ const contextMenuOptions = computed(() => [
     key: "import",
     disabled:
       creating.value ||
+      duplicating.value ||
       deleting.value ||
       adding.value ||
       exporting.value ||
@@ -115,6 +119,11 @@ const contextMenuOptions = computed(() => [
       batching.value ||
       importer.running ||
       !archive.open,
+  },
+  {
+    label: "创建副本",
+    key: "duplicate-files",
+    disabled: copyMenuDisabled.value,
   },
   {
     label: "删除文件",
@@ -161,6 +170,7 @@ const contextMenuOptions = computed(() => [
     key: "bookmark-add",
     disabled:
       creating.value ||
+      duplicating.value ||
       deleting.value ||
       adding.value ||
       exporting.value ||
@@ -568,6 +578,64 @@ async function onCopy(kind: CopyKind, items: TreeItem[]): Promise<void> {
   }
 }
 
+function confirmBulkDuplicate(count: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    dialog.warning({
+      title: "批量创建副本",
+      content: `将为选中的 ${count} 个文件在原目录下创建副本，确认继续吗？`,
+      positiveText: "创建副本",
+      negativeText: "取消",
+      onPositiveClick: () => finish(true),
+      onNegativeClick: () => finish(false),
+      onClose: () => finish(false),
+    });
+  });
+}
+
+async function onDuplicateFiles(items: TreeItem[]): Promise<void> {
+  if (duplicating.value) return;
+  const archivePath = archive.info?.path ?? "";
+  const session = fileSets.sessionId;
+  hideContextMenu();
+  duplicating.value = true;
+  try {
+    const nodes = await collectNodes(items);
+    if (session !== fileSets.sessionId || archive.info?.path !== archivePath) return;
+    if (nodes.length === 0) {
+      message.info("选中的目录中没有可复制的文件");
+      return;
+    }
+    if (nodes.length > 50) {
+      const confirmed = await confirmBulkDuplicate(nodes.length);
+      if (!confirmed || session !== fileSets.sessionId || archive.info?.path !== archivePath) return;
+    }
+    const created = (await ArchiveService.CopyFiles(nodes.map((node) => node.fileIndex))) ?? [];
+    const copied = created.filter((node): node is TreeNode => !!node);
+    if (copied.length === 0) return;
+    await editor.refreshAfterArchiveChange([]);
+    await archive.refreshInfo();
+    await explorer.reload();
+    await editor.openFile(copied[0].fileIndex);
+    message.success(
+      copied.length === 1
+        ? `已创建副本 ${copied[0].path}`
+        : `已创建 ${copied.length} 个文件副本`
+    );
+  } catch (error: any) {
+    if (session === fileSets.sessionId && archive.info?.path === archivePath) {
+      message.error(`创建副本失败: ${error?.message ?? error}`);
+    }
+  } finally {
+    duplicating.value = false;
+  }
+}
+
 function bookmarkInputs(items: TreeItem[]): BookmarkInput[] {
   const result: BookmarkInput[] = [];
   const seen = new Set<string>();
@@ -654,6 +722,10 @@ async function onContextMenuSelect(key: string | number): Promise<void> {
     const targetDir = parentDirectory(contextMenu.value.anchor);
     hideContextMenu();
     importer.open(targetDir);
+    return;
+  }
+  if (key === "duplicate-files") {
+    await onDuplicateFiles(contextMenu.value.items);
     return;
   }
   if (key === "delete") {

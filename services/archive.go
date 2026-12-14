@@ -546,6 +546,151 @@ func (s *ArchiveService) CreateFile(path string, dataType int32) (*TreeNode, err
 	return node, nil
 }
 
+// CopyFiles duplicates one or more existing files inside their original
+// directories with auto-unique names (name_copy.ext, name_copy2.ext, ...) in a
+// single archive mutation and version commit. Raw bytes are preserved so
+// encodings such as .str UTF-16 stay intact.
+func (s *ArchiveService) CopyFiles(fileIndexes []int32) ([]*TreeNode, error) {
+	uniqueIndexes := make([]int32, 0, len(fileIndexes))
+	seen := make(map[int32]struct{}, len(fileIndexes))
+	for _, idx := range fileIndexes {
+		if _, exists := seen[idx]; exists {
+			continue
+		}
+		seen[idx] = struct{}{}
+		uniqueIndexes = append(uniqueIndexes, idx)
+	}
+	if len(uniqueIndexes) == 0 {
+		return nil, errors.New("未选择要复制的文件")
+	}
+
+	s.c.mu.Lock()
+	a := s.c.archive
+	if a == nil {
+		s.c.mu.Unlock()
+		return nil, ErrNoArchive
+	}
+	if err := s.c.ensureVersionReadyLocked(); err != nil {
+		s.c.mu.Unlock()
+		return nil, err
+	}
+	if err := validateFileIndexes(a, uniqueIndexes); err != nil {
+		s.c.mu.Unlock()
+		return nil, err
+	}
+
+	type copySource struct {
+		path     string
+		dataType int32
+		raw      []byte
+	}
+	sources := make([]copySource, 0, len(uniqueIndexes))
+	for _, idx := range uniqueIndexes {
+		entry := a.File(idx)
+		raw, err := a.RawBytes(idx)
+		if err != nil {
+			s.c.mu.Unlock()
+			return nil, err
+		}
+		if raw == nil {
+			raw = []byte{}
+		}
+		sources = append(sources, copySource{
+			path:     a.Path(idx),
+			dataType: entry.DataType,
+			raw:      raw,
+		})
+	}
+
+	mutationCheckpoint := a.MutationCheckpoint()
+	var before pvfversion.ContentSnapshot
+	if s.c.versionRepo != nil {
+		before = make(pvfversion.ContentSnapshot)
+	}
+	if s.c.diskIndex != nil && s.c.diskIndex.entries != nil {
+		a = a.CloneForBatch()
+		mutationCheckpoint = a.MutationCheckpoint()
+	}
+
+	createdIndexes := make([]int32, 0, len(sources))
+	createdPaths := make([]string, 0, len(sources))
+	for _, src := range sources {
+		newPath := uniqueCopyPath(a, src.path)
+		newIdx := a.AddFile(newPath, src.raw, src.dataType)
+		createdIndexes = append(createdIndexes, newIdx)
+		createdPaths = append(createdPaths, a.Path(newIdx))
+	}
+
+	if err := s.c.rebuildArchiveIndexesLocked(a); err != nil {
+		s.c.mu.Unlock()
+		return nil, err
+	}
+	if s.c.versionRepo != nil {
+		after, snapshotErr := pvfversion.ContentSnapshotFromArchive(a, createdPaths)
+		if snapshotErr != nil {
+			s.c.mu.Unlock()
+			return nil, snapshotErr
+		}
+		if recordErr := s.c.recordVersionMutationLocked("复制文件", before, after); recordErr != nil {
+			s.c.mu.Unlock()
+			return nil, recordErr
+		}
+	}
+	mutationSummary := a.MutationsSince(mutationCheckpoint)
+	a.ClearMutations()
+
+	nodes := make([]*TreeNode, 0, len(createdIndexes))
+	for _, newIdx := range createdIndexes {
+		entry := a.File(newIdx)
+		entryPath := a.Path(newIdx)
+		nodes = append(nodes, &TreeNode{
+			Name:        entry.Name,
+			Path:        entryPath,
+			Size:        entry.DataSize,
+			DataType:    entry.DataType,
+			FileIndex:   newIdx,
+			ChangeKind:  ChangeKindAdded,
+			Annotations: cloneTreeAnnotations(s.c.pathAnnotations[entryPath]),
+			Icon:        cloneImageReference(s.c.visualsByFile[newIdx].icon),
+			FieldImage:  cloneImageReference(s.c.visualsByFile[newIdx].fieldImage),
+		})
+	}
+	info := a.Info()
+	versioned := s.c.versionRepo != nil
+	s.c.mu.Unlock()
+
+	if err := s.c.scheduleArchiveMutations(a, mutationSummary); err != nil {
+		return nil, err
+	}
+	emitEvent("archive:changed", info)
+	if versioned {
+		emitVersionState(s.c, "file-created")
+	}
+	return nodes, nil
+}
+
+// uniqueCopyPath returns an unused sibling path like "dir/name_copy.ext",
+// "dir/name_copy2.ext", and so on.
+func uniqueCopyPath(a *pvf.Archive, filePath string) string {
+	base := filePath
+	ext := ""
+	if dot := strings.LastIndexByte(base, '.'); dot > strings.LastIndexByte(base, '/') {
+		ext = base[dot:]
+		base = base[:dot]
+	}
+	for i := 1; ; i++ {
+		candidate := ""
+		if i == 1 {
+			candidate = base + "_copy" + ext
+		} else {
+			candidate = fmt.Sprintf("%s_copy%d%s", base, i, ext)
+		}
+		if _, ok := a.Find(candidate); !ok {
+			return candidate
+		}
+	}
+}
+
 // DeleteFiles removes one or more file entries from the current archive.
 func (s *ArchiveService) DeleteFiles(fileIndexes []int32) ([]string, error) {
 	return s.deleteFiles(fileIndexes, false)

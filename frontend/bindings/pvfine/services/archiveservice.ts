@@ -46,6 +46,16 @@ export function Close(): $CancellablePromise<void> {
 }
 
 /**
+ * CopyFiles duplicates one or more existing files inside their original
+ * directories with auto-unique names (name_copy.ext, name_copy2.ext, ...) in a
+ * single archive mutation and version commit. Raw bytes are preserved so
+ * encodings such as .str UTF-16 stay intact.
+ */
+export function CopyFiles(fileIndexes: number[] | null): $CancellablePromise<($models.TreeNode | null)[] | null> {
+    return $Call.ByID(2607815581, fileIndexes);
+}
+
+/**
  * CreateFile adds an empty editable file to the current archive. dataType is
  * pvf.TypeScript or pvf.TypeUnicode; the caller can fill its content through
  * EditorService.SetText afterwards.
