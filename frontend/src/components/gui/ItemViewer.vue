@@ -71,7 +71,7 @@ async function save() {
 }
 watch(() => JSON.stringify([props.file.index, props.file.path, gui.epoch]), () => { edit.show = false; });
 async function openCreated(index: number) {
-  try { await editor.openFile(index, props.paneId); editor.setGUIMode(index, 'gui', props.paneId); }
+  try { if (await editor.openFile(index, props.paneId)) editor.setGUIMode(index, 'gui', props.paneId); }
   catch (e) { message.warning(`物品已创建，打开文件失败：${String(e)}`); }
 }
 const titleField: ItemField = { name: 'name', label: '名称', kinds: ['string'] };

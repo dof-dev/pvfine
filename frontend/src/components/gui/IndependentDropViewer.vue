@@ -112,7 +112,7 @@ function structural(action:"copy"|"delete") {
   if(action==="delete")dialog.warning({title:"删除掉落记录？",content:"此操作将更新当前文件草稿，可通过文本编辑器撤销。",positiveText:"删除",negativeText:"取消",onPositiveClick:perform});else perform();
 }
 async function save(){if(!canEdit.value||form.show||!dirty.value)return;const epoch=gui.epoch;try{if(await editor.saveFileTab(props.file.index) && epoch===gui.epoch)message.success("已保存到工作区；保存 PVF 后写入归档");}catch(cause){if(epoch===gui.epoch)message.error(String(cause));}}
-async function openExternal(){if(!external.value||external.value.fileIndex<0)return;await editor.openFile(external.value.fileIndex);editor.setGUIMode(external.value.fileIndex,"gui");}
+async function openExternal(){if(!external.value||external.value.fileIndex<0)return;if(await editor.openFile(external.value.fileIndex))editor.setGUIMode(external.value.fileIndex,"gui");}
 function displayInput(column:number){const n=form.values[column];return n===null||n===undefined ? null : column>=3&&column<=7 && (form.values[16] ?? 0)<=2 ? n/10000 : n;}
 function updateInput(column:number,n:number|null){form.values[column]=n===null?null:column>=3&&column<=7 ? Math.round(n*10000):n;}
 function addItem(){const id=Number(form.itemID);if(!form.itemID||!Number.isInteger(id)||id<=0)return;form.items+=(form.items.trim()?"\n":"")+`${id}\t1`;form.itemID="";}

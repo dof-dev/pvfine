@@ -90,6 +90,8 @@ interface LayoutReplacement {
 export const useEditorStore = defineStore("editor", () => {
   const initialPaneId = "pane-1";
   const tabs = ref<EditorTab[]>([]);
+  /** 标签上限被触发的计数：openFile 遇到上限时递增，由 UI 给出提示。 */
+  const tabLimitHit = ref(0);
   // 通用 GUI 的文件草稿独立于可见标签，仍参与保存和归档关闭保护。
   const guiDrafts = ref<EditorTab[]>([]);
   const allFiles = computed(() => [...tabs.value, ...guiDrafts.value]);
@@ -244,25 +246,26 @@ export const useEditorStore = defineStore("editor", () => {
   }
 
   /** 打开文件(已在当前窗格则激活,已在其他窗格则复用内容并建立视图引用) */
-  async function openFile(index: number, requestedPaneId: EditorPaneId = activePaneId.value) {
+  async function openFile(index: number, requestedPaneId: EditorPaneId = activePaneId.value): Promise<boolean> {
     const targetPaneId = resolvePaneId(requestedPaneId);
     const targetPane = paneStates[targetPaneId];
     if (targetPane.tabIndexes.includes(index)) {
       script.showArchiveEditor();
       activateTab(targetPaneId, index);
-      return;
+      return true;
     }
 
     const existing = tabs.value.find((tab) => tab.index === index);
     if (existing) {
       script.showArchiveEditor();
       addTabToPane(targetPaneId, index);
-      return;
+      return true;
     }
 
     // 先占用标签名额并显示加载态；重复打开复用同一请求。
     if (tabs.value.length >= 20) {
-      throw new Error("打开的标签过多,请先关闭一些(上限 20)");
+      tabLimitHit.value++;
+      return false;
     }
     const draft = guiDrafts.value.find((file) => file.index === index);
     if (draft) {
@@ -271,13 +274,14 @@ export const useEditorStore = defineStore("editor", () => {
       script.showArchiveEditor();
       addTabToPane(targetPaneId, index);
       if (!draft.loading && !draft.loadError) void hydrateTabMetadata(draft, draft.path, draft.text);
-      return;
+      return true;
     }
     const tab = createFileDraft(index);
     tabs.value.push(tab);
     script.showArchiveEditor();
     addTabToPane(targetPaneId, index);
     await loadTab(tab);
+    return true;
   }
 
   /** 只加载文件内容，不创建、激活或占用编辑器标签。 */
@@ -806,7 +810,8 @@ export const useEditorStore = defineStore("editor", () => {
     }
     await openFile(target.fileIndex, targetPaneId);
     const tab = tabs.value.find((t) => t.index === target.fileIndex);
-    if (tab?.loadError) {
+    if (!tab) return false;
+    if (tab.loadError) {
       throw new Error(tab.loadError);
     }
     setGUIMode(target.fileIndex, "gui", targetPaneId);
@@ -1383,6 +1388,7 @@ export const useEditorStore = defineStore("editor", () => {
 
   return {
     tabs,
+    tabLimitHit,
     getFileDraft,
     openGUIFile,
     itemCreationDrafts,
