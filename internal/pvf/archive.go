@@ -383,6 +383,12 @@ func parseDetected(detected detectedArchive, codecs ...string) (*Archive, error)
 	if err := a.parseNameTable(data[a.nameOff : a.nameOff+a.nameSize]); err != nil {
 		return nil, err
 	}
+	// Unknown paged clients fall back to FormatPaged before string pools are
+	// decoded. Preserve an existing ASCII pool instead of assuming UTF-16-only
+	// and triggering a full-archive migration on save.
+	if a.format.id == FormatPaged && hasASCIIPoolStrings(a.strA) {
+		a.format.rules.UTF16Only = false
+	}
 
 	// Hash section seed: known for the standard key set and the alternate
 	// variant family. When it is not (an unidentified variant, the Paged110

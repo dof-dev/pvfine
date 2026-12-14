@@ -235,6 +235,131 @@ func TestPagedExecutableKeyFallback(t *testing.T) {
 	}
 }
 
+func TestUnknownPagedClientPreservesExistingASCIIPool(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := make([]byte, 8*paged110PageKeySize)
+	metadata := make([]byte, paged110PageKeySize)
+	padding := make([]byte, 20000)
+	for _, data := range [][]byte{chain, metadata, padding} {
+		if _, err := rand.Read(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Build a mixed-pool paged archive (like an unregistered 100CN build).
+	a := New()
+	a.format = paged100CNProfile
+	a.keys = paged110Keys()
+	a.keys.hash = standardKeys().hash
+	a.keys.hashKnown = true
+	a.pageKeys = chain
+	a.AddFile("etc/padding.txt", padding, TypeUnicode)
+	if _, err := a.AddFileText("etc/script.equ", "[name]\n`ascii_item`", TypeScript); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"etc/a.txt", "etc/b.txt", "etc/c.txt", "etc/d.txt"} {
+		if _, err := a.AddFileText(path, "untouched", TypeUnicode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var packed bytes.Buffer
+	if err := a.SaveTo(&packed); err != nil {
+		t.Fatal(err)
+	}
+	if !hasASCIIPoolStrings(a.strA) {
+		t.Fatal("fixture did not populate sTrA")
+	}
+
+	wrapped := append([]byte(nil), chain...)
+	block, err := aes.NewCipher(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cipher.NewCBCEncrypter(block, make([]byte, aes.BlockSize)).CryptBlocks(wrapped[:len(wrapped)&^(paged110MetadataAlign-1)], wrapped[:len(wrapped)&^(paged110MetadataAlign-1)])
+	var sealed []byte
+	for off := 0; off < len(wrapped); off += 117 {
+		end := min(off+117, len(wrapped))
+		part, err := rsa.EncryptPKCS1v15(rand.Reader, &key.PublicKey, wrapped[off:end])
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealed = append(sealed, part...)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	exe = append(exe, []byte(hex.EncodeToString(metadata)+"\x00")...)
+
+	dir := t.TempDir()
+	for name, data := range map[string][]byte{
+		"Script.pvf":      packed.Bytes(),
+		sealedPageKeyName: sealed,
+		cnExecutableName:  exe,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	b, err := Open(filepath.Join(dir, "Script.pvf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Release()
+	if b.Format() != FormatPaged || b.ClientVersion() != "" || !b.IsPaged() {
+		t.Fatalf("unexpected format=%q version=%q paged=%t", b.Format(), b.ClientVersion(), b.IsPaged())
+	}
+	if b.ContentRules().UTF16Only {
+		t.Fatal("unknown paged archive with populated sTrA was classified as UTF16Only")
+	}
+	beforeA := len(b.strA)
+	scriptIdx := mustFind(b, "etc/script.equ")
+	if err := b.SetText(scriptIdx, "[name]\n`ascii_item_v2`"); err != nil {
+		t.Fatal(err)
+	}
+	var edited bytes.Buffer
+	if err := b.SaveTo(&edited); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.strA) < beforeA {
+		t.Fatalf("save cleared or shrank sTrA: before=%d after=%d", beforeA, len(b.strA))
+	}
+	reopened, err := parse(edited.Bytes(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Release()
+	if reopened.ContentRules().UTF16Only || len(reopened.strA) < beforeA {
+		t.Fatalf("reopened archive lost mixed-pool policy: utf16Only=%t strA=%d", reopened.ContentRules().UTF16Only, len(reopened.strA))
+	}
+	if reopened.StringOffset("fresh_ascii_probe")&1 != 0 {
+		t.Fatal("new ASCII string did not stay in sTrA")
+	}
+	if reopened.StringOffset("中文探测")&1 == 0 {
+		t.Fatal("new non-ASCII string did not go to sTrW")
+	}
+	if text, err := reopened.Text(mustFind(reopened, "etc/script.equ")); err != nil || !strings.Contains(text, "ascii_item_v2") {
+		t.Fatalf("edited script did not round trip: %q %v", text, err)
+	}
+
+	// Direct safety guard: even if an unparsed FormatPaged archive still carries
+	// UTF16Only=true with populated sTrA, normalization must not migrate it.
+	direct := New()
+	defer direct.Release()
+	direct.format = pagedProfile
+	direct.strA = []byte("existing-ascii\x00")
+	if err := direct.normalizeStringPools(); err != nil {
+		t.Fatal(err)
+	}
+	if string(direct.strA) != "existing-ascii\x00" {
+		t.Fatalf("FormatPaged unexpectedly migrated populated sTrA: %q", direct.strA)
+	}
+}
+
 func TestRealPagedClientCompatibility(t *testing.T) {
 	path := os.Getenv(testFileEnv)
 	if path == "" {

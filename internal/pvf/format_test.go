@@ -382,6 +382,12 @@ func TestPagedClientProfiles(t *testing.T) {
 			t.Fatal("bundled public identity changed")
 		}
 	}
+	if got := pagedClientProfileForFingerprint(paged100CNAltPublicKeyFingerprint); got.id != FormatPaged100CN || got.rules.UTF16Only {
+		t.Fatalf("alt 100CN fingerprint resolved to %+v", got)
+	}
+	if got := pagedClientProfileForFingerprint("0000000000000000000000000000000000000000000000000000000000000000"); got.id != FormatPaged {
+		t.Fatalf("unknown fingerprint resolved to %+v", got)
+	}
 	for _, profile := range []formatProfile{paged110Profile, paged115Profile, paged115CNProfile, pagedProfile, paged100CNProfile} {
 		a := New()
 		a.format = profile

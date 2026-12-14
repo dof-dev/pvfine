@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -192,5 +193,64 @@ func TestPagedCapacityFailureRestoresExistingSpans(t *testing.T) {
 	defer b.Release()
 	if got, err := b.RawBytes(mustFind(b, "etc/second.bin")); err != nil || !bytes.Equal(got, untouched) {
 		t.Fatal("retry corrupted untouched payload")
+	}
+}
+
+func TestPagedCapacityFailureRollsBackStringPoolMigration(t *testing.T) {
+	a := New()
+	defer a.Release()
+	a.format = paged110Profile
+	a.pageKeys = make([]byte, paged110PageKeySize)
+	a.strA = []byte("legacy-name\x00legacy-tag\x00")
+	a.strW = []byte{0, 0}
+	a.strAIdx = nil
+	a.strWIdx = nil
+	a.resolveCache = map[int32]string{}
+
+	payload := make([]byte, paged110PageSize)
+	_, _ = rand.New(rand.NewSource(110)).Read(payload)
+	a.AddFile("etc/padding.bin", payload, TypeUnicode)
+	scriptIdx := a.AddFile("etc/legacy.equ", nil, TypeScript)
+	a.items[scriptIdx].nameOff = 0
+	a.items[scriptIdx].pathOff = int32(len("legacy-name\x00") << 1)
+	raw := encodeBatchTokens([]batchToken{
+		{typ: 3, value: 0},
+		{typ: 8, value: int32(len("legacy-name\x00") << 1)},
+	})
+	if err := a.SetRawBytes(scriptIdx, raw); err != nil {
+		t.Fatal(err)
+	}
+	origStrA := bytes.Clone(a.strA)
+	origStrW := bytes.Clone(a.strW)
+	origNameOff, origPathOff := a.items[scriptIdx].nameOff, a.items[scriptIdx].pathOff
+	origOverlay := bytes.Clone(a.overlay[scriptIdx])
+	origPoolsDirty := a.poolsDirty
+	origMutations := len(a.mutations)
+
+	var rejected bytes.Buffer
+	err := a.SaveTo(&rejected)
+	if !errors.Is(err, ErrPagedCapacity) {
+		t.Fatalf("expected ErrPagedCapacity, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "UTF-16") || !strings.Contains(err.Error(), FormatPaged110) {
+		t.Fatalf("capacity error did not explain pool migration: %v", err)
+	}
+	if rejected.Len() != 0 {
+		t.Fatal("rejected save wrote output")
+	}
+	if !bytes.Equal(a.strA, origStrA) || !bytes.Equal(a.strW, origStrW) {
+		t.Fatal("failed save did not restore string pools")
+	}
+	if a.items[scriptIdx].nameOff != origNameOff || a.items[scriptIdx].pathOff != origPathOff {
+		t.Fatal("failed save did not restore file table string offsets")
+	}
+	if !bytes.Equal(a.overlay[scriptIdx], origOverlay) {
+		t.Fatal("failed save did not restore script overlay")
+	}
+	if a.poolsDirty != origPoolsDirty || len(a.mutations) != origMutations {
+		t.Fatal("failed save did not restore dirty flags or mutation log")
+	}
+	if got := a.ResolveString(a.items[scriptIdx].nameOff); got != "legacy-name" {
+		t.Fatalf("resolved string after rollback = %q", got)
 	}
 }

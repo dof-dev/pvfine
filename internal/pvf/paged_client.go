@@ -18,6 +18,10 @@ const paged115CNPublicKeyFingerprint = "5ef4f68c9b85f782538a4b55fbd2273533bfbda5
 // sidecar and validating the archive header. This constant is only a public identity.
 const paged100CNPublicKeyFingerprint = "414b83aac1af7822c5038b0b98946cc3feda05930007afee1812df240a6bb85d"
 
+// Public identity of a further 100CN build (37.9.13.0) whose DNF.exe unseals
+// a 29-key sk.dat and whose archive validates as a mixed ASCII/UTF-16 paged container.
+const paged100CNAltPublicKeyFingerprint = "cf284d8d3949452662da93e7c7730257a935ad9c48e6c7a0793268aa21d4f671"
+
 // Public identity of the bundled 110US client.
 const paged110PublicKeyFingerprint = "48eaaeef1b6184f62587dbbae8bfee07c01add86d2a4c324fdea80c7b17b573e"
 
@@ -32,17 +36,20 @@ func pagedClientProfile(key *rsa.PublicKey) formatProfile {
 		return pagedProfile
 	}
 	fingerprint := sha256.Sum256(der)
-	if hex.EncodeToString(fingerprint[:]) == paged110PublicKeyFingerprint {
+	return pagedClientProfileForFingerprint(hex.EncodeToString(fingerprint[:]))
+}
+
+func pagedClientProfileForFingerprint(fingerprint string) formatProfile {
+	switch fingerprint {
+	case paged110PublicKeyFingerprint:
 		return paged110Profile
-	}
-	if hex.EncodeToString(fingerprint[:]) == paged115PublicKeyFingerprint {
+	case paged115PublicKeyFingerprint:
 		return paged115Profile
-	}
-	if hex.EncodeToString(fingerprint[:]) == paged115CNPublicKeyFingerprint {
+	case paged115CNPublicKeyFingerprint:
 		return paged115CNProfile
-	}
-	if hex.EncodeToString(fingerprint[:]) == paged100CNPublicKeyFingerprint {
+	case paged100CNPublicKeyFingerprint, paged100CNAltPublicKeyFingerprint:
 		return paged100CNProfile
+	default:
+		return pagedProfile
 	}
-	return pagedProfile
 }

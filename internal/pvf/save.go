@@ -192,7 +192,7 @@ func (a *Archive) SaveTo(w io.Writer) error {
 
 // SaveToWithProgress reports reconstruction and output work. File durability
 // is reported separately by SaveAsWithProgress after this method returns.
-func (a *Archive) SaveToWithProgress(w io.Writer, progress SaveProgressFunc) error {
+func (a *Archive) SaveToWithProgress(w io.Writer, progress SaveProgressFunc) (retErr error) {
 	reportSaveProgress(progress, "preparing", 0, 0, "")
 	if a.act60 != nil {
 		return a.saveACT60(w, progress)
@@ -205,12 +205,18 @@ func (a *Archive) SaveToWithProgress(w io.Writer, progress SaveProgressFunc) err
 	}
 	// Repair can create structural edits; reject before it mutates the archive
 	// when the original HASH cannot be rebuilt.
-	if len(a.strA) > 0 && a.ContentRules().UTF16Only && !a.canRebuildHash() {
+	if a.needsStringPoolNormalization() && !a.canRebuildHash() {
 		return a.structureLockedError()
 	}
-	if err := a.normalizeStringPools(); err != nil {
+	poolMigration, rollbackNormalization, err := a.normalizeStringPoolsWithRollback()
+	if err != nil {
 		return err
 	}
+	defer func() {
+		if retErr != nil && rollbackNormalization != nil {
+			rollbackNormalization()
+		}
+	}()
 	if err := a.validateWrite(); err != nil {
 		return err
 	}
@@ -219,11 +225,19 @@ func (a *Archive) SaveToWithProgress(w io.Writer, progress SaveProgressFunc) err
 	if rebuilt {
 		out, err := a.rebuildWithProgress(progress)
 		if err != nil {
+			if errors.Is(err, ErrPagedCapacity) && poolMigration != nil && poolMigration.migratedStrings > 0 {
+				return fmt.Errorf("%w；本次保存因按 %s 规则将 %d 条 ASCII 字符串全量迁移至 UTF-16 池导致体积增大",
+					err, a.Format(), poolMigration.migratedStrings)
+			}
 			return err
 		}
 		logical = out
 	}
 	if err := a.writeContainerWithProgress(w, logical, progress); err != nil {
+		if errors.Is(err, ErrPagedCapacity) && poolMigration != nil && poolMigration.migratedStrings > 0 {
+			return fmt.Errorf("%w；本次保存因按 %s 规则将 %d 条 ASCII 字符串全量迁移至 UTF-16 池导致体积增大",
+				err, a.Format(), poolMigration.migratedStrings)
+		}
 		return err
 	}
 	if rebuilt {
